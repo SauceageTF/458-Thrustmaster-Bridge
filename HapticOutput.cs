@@ -104,6 +104,22 @@ public sealed class HapticOutput : IDisposable
         _wake.Set();
     }
 
+    private volatile bool _muted;
+
+    /// <summary>
+    /// Silences the game's rumble until switched back (the "Rumble on/off" wheel
+    /// shortcut). Not saved: every launch starts with rumble on. Test pulses still run.
+    /// </summary>
+    public bool Muted
+    {
+        get => _muted;
+        set
+        {
+            _muted = value;
+            _wake.Set();
+        }
+    }
+
     /// <summary>Drives both motors at full for a moment so the user can confirm the setup without launching a game.</summary>
     public void Pulse(TimeSpan duration)
     {
@@ -123,6 +139,8 @@ public sealed class HapticOutput : IDisposable
         {
             if (DateTime.UtcNow < _testUntil)
                 return (255, 255);
+            if (Muted)
+                return (0, 0);
             var intensity = settings.Active.HapticIntensity;
             return (Scale(_large, intensity), Scale(_small, intensity));
         }

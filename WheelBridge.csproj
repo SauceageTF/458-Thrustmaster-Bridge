@@ -2,17 +2,21 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
-    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <!-- Plain net8.0-windows: the app calls no Windows 10 (WinRT) APIs, and a versioned
+         TFM would bundle the 25 MB Microsoft.Windows.SDK.NET projection anyway. -->
+    <TargetFramework>net8.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>WheelBridge</RootNamespace>
     <Platforms>x64</Platforms>
     <UseWPF>true</UseWPF>
+    <!-- For the tray icon (NotifyIcon). -->
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- The UI is English; skip the framework's translated resource folders (~17 MB). -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- Compared against GitHub release tags by the update checker; keep in step with MyAppVersion in installer/WheelBridge.iss. -->
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,6 +31,19 @@
 
   <ItemGroup>
     <None Include="libusb-1.0.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- Binds the wheel to WinUSB (see WheelDriver.cs); rebuilt by driver\build-wdi-simple.ps1. -->
+    <None Include="driver\wdi-simple.exe;driver\libwdi-COPYING-LGPL.txt;driver\libwdi-COPYING-GPL.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- Official signed ViGEmBus release: setup runs it from the install folder, and so does the app's
+         "Install ViGEmBus" button (see VigemBusInstaller.cs), so it ships once. -->
+    <None Include="installer\redist\ViGEmBus_1.22.0_x64_x86_arm64.exe" Link="redist\ViGEmBus_1.22.0_x64_x86_arm64.exe">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- BSD-3-Clause: redistributing ViGEmBus means shipping its license text with it. -->
+    <None Include="installer\redist\ViGEmBus-LICENSE.txt" Link="redist\ViGEmBus-LICENSE.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

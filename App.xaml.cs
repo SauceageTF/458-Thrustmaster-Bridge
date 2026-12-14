@@ -14,12 +14,19 @@ public partial class App : Application
     private NotifyIcon? _trayIcon;
     private MainWindow? _mainWindow;
     private Mutex? _singleInstanceMutex;
-    private string? _updateUrl;
     private ForegroundWatcher? _foregroundWatcher;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        // Run by the uninstaller (or by hand) to give the wheel back to Windows' Xbox
+        // driver. A one-shot job, so it skips the single-instance check and the UI.
+        if (e.Args.Contains(WheelDriver.RemoveDriverSwitch, StringComparer.OrdinalIgnoreCase))
+        {
+            Shutdown(WheelDriver.RemoveDriverPackages());
+            return;
+        }
 
         _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
@@ -51,7 +58,8 @@ public partial class App : Application
             Text = "458 Spider Bridge",
         };
         _trayIcon.DoubleClick += (_, _) => ShowMainWindow();
-        _trayIcon.BalloonTipClicked += (_, _) => UpdateChecker.OpenInBrowser(_updateUrl);
+        // The only notification is "update available"; its banner (with Update now) is in the window.
+        _trayIcon.BalloonTipClicked += (_, _) => ShowMainWindow();
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Show status", null, (_, _) => ShowMainWindow());
@@ -64,6 +72,7 @@ public partial class App : Application
         _trayIcon.ContextMenuStrip = menu;
 
         _mainWindow = new MainWindow(_service);
+        _mainWindow.UpdateInstallerStarted += ExitApplication; // setup replaces our files, then restarts us
         _mainWindow.Closing += (_, args) =>
         {
             // Closing the window just hides it -- the bridge keeps running in
@@ -79,6 +88,7 @@ public partial class App : Application
         _foregroundWatcher = new ForegroundWatcher();
         _foregroundWatcher.ForegroundChanged += exe => AutoSwitchProfile(settings, exe);
         _mainWindow.ProfileSwitched += () => UpdateTrayText(settings);
+        _service.AppActionTriggered += action => Dispatcher.BeginInvoke(() => OnWheelShortcut(action, settings));
         AutoSwitchProfile(settings, ForegroundWatcher.CurrentExe()); // a linked game may already be running
         UpdateTrayText(settings);
 
@@ -97,12 +107,11 @@ public partial class App : Application
         if (!result.UpdateAvailable || _mainWindow is null || _trayIcon is null)
             return;
 
-        _updateUrl = result.ReleaseUrl;
         _mainWindow.ShowUpdateAvailable(result);
         if (!_mainWindow.IsVisible)
         {
             _trayIcon.ShowBalloonTip(10000, "Update available",
-                $"458 Spider Bridge v{result.LatestVersion?.ToString(3)} is out (you have {UpdateChecker.CurrentVersionText}). Click to download.",
+                $"458 Spider Bridge v{result.LatestVersion?.ToString(3)} is out (you have {UpdateChecker.CurrentVersionText}). Click to update.",
                 ToolTipIcon.Info);
         }
     }
@@ -114,6 +123,54 @@ public partial class App : Application
             return;
         if (settings.ProfileForGame(exe) is { } profile && profile != settings.Active)
             _mainWindow.SwitchProfile(profile, reason: exe);
+    }
+
+    /// <summary>
+    /// A wheel button mapped to an app action was pressed (see ButtonMapping.AppActions).
+    /// Mid-race the window is usually hidden, so a short buzz from the rumble output
+    /// confirms it; the STATUS tab notes it too.
+    /// </summary>
+    private void OnWheelShortcut(PadButton action, WheelSettings settings)
+    {
+        if (_mainWindow is null || _service is null)
+            return;
+
+        var haptics = _service.Haptics;
+        var confirm = true;
+        string note;
+        switch (action)
+        {
+            case PadButton.NextProfile:
+            case PadButton.PreviousProfile:
+                var profiles = settings.Profiles;
+                if (profiles.Count < 2)
+                {
+                    note = "Only one profile, so there's nothing to switch to.";
+                    confirm = false;
+                    break;
+                }
+                var step = action == PadButton.NextProfile ? 1 : -1;
+                var index = (profiles.IndexOf(settings.Active) + step + profiles.Count) % profiles.Count;
+                _mainWindow.SwitchProfile(profiles[index]);
+                note = $"Switched to \"{profiles[index].Name}\" from the wheel.";
+                break;
+            case PadButton.RecenterSteering:
+                // The bridge already moved the center; keep it.
+                settings.Save();
+                note = "Steering recentered from the wheel.";
+                break;
+            case PadButton.ToggleRumble:
+                haptics.Muted = !haptics.Muted;
+                confirm = !haptics.Muted; // a buzz to say "rumble off" would be odd
+                note = haptics.Muted ? "Rumble off (from the wheel)." : "Rumble on (from the wheel).";
+                break;
+            default:
+                return;
+        }
+
+        if (confirm)
+            haptics.Pulse(TimeSpan.FromMilliseconds(150));
+        _mainWindow.ShowNote($"{note} {DateTime.Now:t}");
     }
 
     /// <summary>The tray tooltip names the active profile, so an automatic switch can be checked at a glance.</summary>
@@ -146,6 +203,7 @@ public partial class App : Application
 
     private void ExitApplication()
     {
+        _mainWindow?.FlushPendingSave(); // a slider change from the last moment
         _trayIcon!.Visible = false;
         _service?.Dispose();
         Shutdown();

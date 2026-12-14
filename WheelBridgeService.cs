@@ -39,6 +39,12 @@ public sealed record WheelState(
     /// <summary>The profile's shift button is held (always false without a shift layer).</summary>
     public bool ShiftHeld { get; init; }
 
+    /// <summary>The wheel is plugged in but Windows gave it a driver other than WinUSB (see <see cref="WheelDriver"/>).</summary>
+    public bool DriverNeedsSetup { get; init; }
+
+    /// <summary>The ViGEmBus driver isn't installed, so there's no virtual controller (see <see cref="VigemBusInstaller"/>).</summary>
+    public bool VigemMissing { get; init; }
+
     public static readonly WheelState Initial = new(
         false, false, 0, 0, 0,
         false, false, false, false,
@@ -100,6 +106,13 @@ public sealed class WheelBridgeService : IDisposable
     public HapticOutput Haptics { get; } = new();
 
     public event Action<WheelState>? StateChanged;
+
+    /// <summary>
+    /// A wheel button mapped to an app action (<see cref="ButtonMapping.AppActions"/>)
+    /// was pressed. Raised once per press, on the bridge thread. Recentering is done
+    /// before this fires; the rest is up to the handler.
+    /// </summary>
+    public event Action<PadButton>? AppActionTriggered;
 
     public WheelState CurrentState
     {
@@ -174,6 +187,23 @@ public sealed class WheelBridgeService : IDisposable
         return HapticOutput.VirtualPadSlotUnknown;
     }
 
+    /// <summary>
+    /// The wheel isn't usable yet. If that's because it's on the wrong driver, say
+    /// so (the UI offers the one-time setup); otherwise show <paramref name="message"/>.
+    /// </summary>
+    private void ReportWheelNotOpen(string message)
+    {
+        var (driver, service) = WheelDriver.Check();
+        var needsSetup = driver == WheelDriverStatus.NeedsSetup;
+        if (needsSetup)
+        {
+            message = service is null
+                ? "Wheel found, but Windows hasn't given it a driver. It needs the one-time setup."
+                : $"Wheel found, but Windows gave it the \"{service}\" driver, which never starts it. It needs the one-time setup.";
+        }
+        SetState(CurrentState with { WheelConnected = false, DriverNeedsSetup = needsSetup, StatusMessage = message });
+    }
+
     private void Run(CancellationToken token)
     {
         while (!token.IsCancellationRequested)
@@ -196,7 +226,7 @@ public sealed class WheelBridgeService : IDisposable
                 var found = collection.FirstOrDefault(d => d.VendorId == VendorId && d.ProductId == ProductId);
                 if (found is null)
                 {
-                    SetState(CurrentState with { WheelConnected = false, StatusMessage = "Waiting for wheel..." });
+                    ReportWheelNotOpen("Waiting for wheel...");
                     Thread.Sleep(1000);
                     continue;
                 }
@@ -204,7 +234,7 @@ public sealed class WheelBridgeService : IDisposable
                 device = found;
                 if (!device.TryOpen())
                 {
-                    SetState(CurrentState with { WheelConnected = false, StatusMessage = "Found wheel but failed to open it, retrying..." });
+                    ReportWheelNotOpen("Found wheel but failed to open it, retrying...");
                     Thread.Sleep(2000);
                     continue;
                 }
@@ -230,7 +260,7 @@ public sealed class WheelBridgeService : IDisposable
                 }
                 catch (VigemBusNotFoundException)
                 {
-                    SetState(CurrentState with { VigemConnected = false, StatusMessage = "ViGEmBus not found, retrying... (is it installed?)" });
+                    SetState(CurrentState with { VigemConnected = false, VigemMissing = true, StatusMessage = "ViGEmBus isn't installed, so there's no virtual controller yet." });
                     Thread.Sleep(2000);
                     continue;
                 }
@@ -251,6 +281,7 @@ public sealed class WheelBridgeService : IDisposable
                 var down = new bool[ButtonMapping.WheelButtonCount];
                 var padButtons = new bool[ButtonMapping.PadButtonCount];
                 var layers = new ButtonLayerResolver();
+                var actionHeld = new bool[ButtonMapping.PadButtonCount];
                 while (!token.IsCancellationRequested)
                 {
                     var err = reader.Read(buf, 500, out int bytesRead);
@@ -292,6 +323,20 @@ public sealed class WheelBridgeService : IDisposable
                         pad.SetButtonState(xboxButton, padButtons[(int)padButton]);
                     pad.SubmitReport();
 
+                    // App actions fire on the press, not while held.
+                    foreach (var action in ButtonMapping.AppActions)
+                    {
+                        var held = padButtons[(int)action];
+                        if (held && !actionHeld[(int)action])
+                        {
+                            // Bungee wheels drift: wherever the wheel rests now becomes center.
+                            if (action == PadButton.RecenterSteering)
+                                settings.SteeringCenterRaw = wheelRaw;
+                            AppActionTriggered?.Invoke(action);
+                        }
+                        actionHeld[(int)action] = held;
+                    }
+
                     // The STATUS tab shows the physical buttons, so you can see what you're pressing while remapping.
                     bool Down(WheelButton b) => down[(int)b];
                     SetState(new WheelState(
@@ -315,7 +360,9 @@ public sealed class WheelBridgeService : IDisposable
             }
             catch (Exception ex)
             {
-                SetState(CurrentState with { WheelConnected = false, VigemConnected = false, StatusMessage = $"Error: {ex.Message}, retrying..." });
+                // libusb can throw rather than fail cleanly when the wheel is on the wrong driver.
+                SetState(CurrentState with { VigemConnected = false });
+                ReportWheelNotOpen($"Error: {ex.Message}, retrying...");
                 Thread.Sleep(2000);
             }
             finally

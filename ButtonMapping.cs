@@ -7,9 +7,17 @@ namespace WheelBridge;
 [JsonConverter(typeof(JsonStringEnumConverter<WheelButton>))]
 public enum WheelButton { A, B, X, Y, LeftPaddle, RightPaddle, Start, Back, Up, Down, Left, Right }
 
-/// <summary>What a wheel button can send to the game: any Xbox 360 button, or nothing.</summary>
+/// <summary>
+/// What a wheel button can do: send any Xbox 360 button to the game, trigger an
+/// app action (the last few, see <see cref="ButtonMapping.AppActions"/>; the game
+/// never sees those), or nothing. Names are what settings.json stores, so only append.
+/// </summary>
 [JsonConverter(typeof(JsonStringEnumConverter<PadButton>))]
-public enum PadButton { None, A, B, X, Y, LB, RB, Back, Start, Guide, DPadUp, DPadDown, DPadLeft, DPadRight, LeftStick, RightStick }
+public enum PadButton
+{
+    None, A, B, X, Y, LB, RB, Back, Start, Guide, DPadUp, DPadDown, DPadLeft, DPadRight, LeftStick, RightStick,
+    NextProfile, PreviousProfile, RecenterSteering, ToggleRumble,
+}
 
 /// <summary>Where each wheel button lives in an Input frame, and what each pad button means to ViGEm.</summary>
 public static class ButtonMapping
@@ -54,6 +62,12 @@ public static class ButtonMapping
         (PadButton.RightStick, Xbox360Button.RightThumb),
     };
 
+    /// <summary>Mapping targets that act on the app instead of reaching the game. They fire once per press.</summary>
+    public static readonly PadButton[] AppActions =
+    {
+        PadButton.NextProfile, PadButton.PreviousProfile, PadButton.RecenterSteering, PadButton.ToggleRumble,
+    };
+
     /// <summary>Out of the box each button sends its Xbox namesake; the paddles are the shoulder buttons.</summary>
     public static PadButton DefaultFor(WheelButton button) => button switch
     {
@@ -95,6 +109,10 @@ public static class ButtonMapping
         PadButton.DPadRight => "D-pad right",
         PadButton.LeftStick => "L-stick click",
         PadButton.RightStick => "R-stick click",
+        PadButton.NextProfile => "App: next profile",
+        PadButton.PreviousProfile => "App: previous profile",
+        PadButton.RecenterSteering => "App: recenter steering",
+        PadButton.ToggleRumble => "App: rumble on/off",
         _ => button.ToString(),
     };
 

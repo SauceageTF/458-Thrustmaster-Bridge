@@ -1,0 +1,177 @@
+diff --git a/libwdi/.msvc/libwdi_static.vcxproj b/libwdi/.msvc/libwdi_static.vcxproj
+index 5f34e79..3cae873 100644
+--- a/libwdi/.msvc/libwdi_static.vcxproj
++++ b/libwdi/.msvc/libwdi_static.vcxproj
+@@ -206,9 +206,6 @@ embedder embedded.h</Command>
+       <Project>{792d44d5-28a7-4eb3-b84b-8021fe3189f9}</Project>
+       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+     </ProjectReference>
+-    <ProjectReference Include="installer_arm64.vcxproj">
+-      <Project>{6ac16f78-f266-4ae0-bd63-550a55f54c15}</Project>
+-    </ProjectReference>
+     <ProjectReference Include="installer_x64.vcxproj">
+       <Project>{e5a56ee0-182f-470f-8cdc-8c1b7b86ee26}</Project>
+       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+diff --git a/libwdi/embedder_files.h b/libwdi/embedder_files.h
+index 001a354..fdedf95 100644
+--- a/libwdi/embedder_files.h
++++ b/libwdi/embedder_files.h
+@@ -42,7 +42,7 @@ struct emb {
+ struct emb embeddable_fixed[] = {
+ 
+ // WinUSB
+-#if defined(WDK_DIR)
++#if defined(WDK_DIR) && !defined(WINUSB_INBOX_ONLY)
+ #	if defined(OPT_M32)
+ 		{ 0, WDK_DIR "\\redist\\wdf\\x86\\WdfCoInstaller0" STR(WDF_VER) ".dll", "x86" },
+ 		{ 0, WDK_DIR "\\redist\\" COINSTALLER_DIR "\\x86\\winusbcoinstaller2.dll", "x86" },
+diff --git a/libwdi/winusb.cat.in b/libwdi/winusb.cat.in
+index 9604596..d255cc6 100644
+--- a/libwdi/winusb.cat.in
++++ b/libwdi/winusb.cat.in
+@@ -1,5 +1,3 @@
+ # List of the binaries referenced by the WinUSB inf
+ # These are used to generate and self-sign a .cat file
+-
+-WdfCoInstaller#WDF_VERSION#.dll
+-winusbcoinstaller2.dll
+\ No newline at end of file
++# WheelBridge variant: none -- the inf only references the inbox winusb.inf
+diff --git a/libwdi/winusb.inf.in b/libwdi/winusb.inf.in
+index 0c0774e..e18cb8f 100644
+--- a/libwdi/winusb.inf.in
++++ b/libwdi/winusb.inf.in
+@@ -1,5 +1,7 @@
+ ; #INF_FILENAME#
+ ; Copyright (c) 2010-2023 Pete Batard <pete@akeo.ie> (GNU LGPL)
++; WheelBridge variant: binds the WinUSB driver that ships with Windows 10+,
++; so no coinstallers are needed (see WINUSB_INBOX_ONLY in msvc/config.h).
+ [Strings]
+ DeviceName = "#DEVICE_DESCRIPTION#"
+ VendorName = "#DEVICE_MANUFACTURER#"
+@@ -15,13 +17,6 @@ Provider    = "libwdi"
+ CatalogFile = #CAT_FILENAME#
+ DriverVer   = #DRIVER_DATE#, #DRIVER_VERSION#
+ 
+-[ClassInstall32]
+-Addreg = WinUSBDeviceClassReg
+-
+-[WinUSBDeviceClassReg]
+-HKR,,,0,"Universal Serial Bus devices"
+-HKR,,Icon,,-20
+-
+ [Manufacturer]
+ %VendorName% = libusbDevice_WinUSB,NTx86,NTamd64,NTarm64
+ 
+@@ -39,62 +34,16 @@ Include = winusb.inf
+ Needs   = WINUSB.NT
+ 
+ [USB_Install.Services]
+-Include    = winusb.inf
+-AddService = WinUSB,0x00000002,WinUSB_ServiceInstall
+-
+-[WinUSB_ServiceInstall]
+-DisplayName   = "WinUSB - Kernel Driver #DRIVER_DATE# #DRIVER_VERSION#"
+-ServiceType   = 1
+-StartType     = 3
+-ErrorControl  = 1
+-ServiceBinary = %12%\WinUSB.sys
+-
+-[USB_Install.Wdf]
+-KmdfService = WINUSB, WinUsb_Install
+-
+-[WinUSB_Install]
+-KmdfLibraryVersion = #KMDF_VERSION#
++Include = winusb.inf
++Needs   = WINUSB.NT.Services
+ 
+ [USB_Install.HW]
+-AddReg = #USE_DEVICE_INTERFACE_GUID#
++Include = winusb.inf
++Needs   = WINUSB.NT.HW
++AddReg  = #USE_DEVICE_INTERFACE_GUID#
+ 
+ [NoDeviceInterfaceGUID]
+ ; Avoids adding a DeviceInterfaceGUID for generic driver
+ 
+ [AddDeviceInterfaceGUID]
+ HKR,,DeviceInterfaceGUIDs,0x10000,%DeviceGUID%
+-
+-[USB_Install.NTx86.CoInstallers]
+-AddReg    = CoInstallers_AddReg
+-CopyFiles = CoInstallers_CopyFiles
+-
+-[USB_Install.NTamd64.CoInstallers]
+-AddReg    = CoInstallers_AddReg
+-CopyFiles = CoInstallers_CopyFiles
+-
+-[USB_Install.NTarm64.CoInstallers]
+-;
+-
+-[CoInstallers_AddReg]
+-HKR,,CoInstallers32,0x00010000,"WdfCoInstaller#WDF_VERSION#.dll,WdfCoInstaller","WinUSBCoInstaller2.dll"
+-
+-[CoInstallers_CopyFiles]
+-WinUSBCoInstaller2.dll
+-WdfCoInstaller#WDF_VERSION#.dll
+-
+-[DestinationDirs]
+-CoInstallers_CopyFiles = 11
+-
+-[SourceDisksNames]
+-1 = %SourceName%
+-
+-[SourceDisksFiles.x86]
+-WinUSBCoInstaller2.dll = 1,x86
+-WdfCoInstaller#WDF_VERSION#.dll = 1,x86
+-
+-[SourceDisksFiles.amd64]
+-WinUSBCoInstaller2.dll = 1,amd64
+-WdfCoInstaller#WDF_VERSION#.dll = 1,amd64
+-
+-[SourceDisksFiles.arm64]
+-;
+\ No newline at end of file
+diff --git a/msvc/config.h b/msvc/config.h
+index c44d377..57675d3 100644
+--- a/msvc/config.h
++++ b/msvc/config.h
+@@ -26,6 +26,10 @@
+ #define WDK_DIR "C:/Program Files (x86)/Windows Kits/8.0"
+ #endif
+ 
++/* WheelBridge: Windows 10+ ships WinUSB inbox, so don't embed the legacy WDK 8
++ * coinstallers -- the inf binds the inbox driver directly. */
++#define WINUSB_INBOX_ONLY
++
+ /* WDK WDF coinstaller version */
+ #define WDF_VER 1011
+ 
+@@ -36,14 +40,10 @@
+ #define X64_DIR "x64"
+ 
+ /* embed libusb0 driver files from the following location */
+-#ifndef LIBUSB0_DIR
+-#define LIBUSB0_DIR "D:/libusb-win32"
+-#endif
++/* WheelBridge: libusb0 not embedded */
+ 
+ /* embed libusbK driver files from the following location */
+-#ifndef LIBUSBK_DIR
+-#define LIBUSBK_DIR "D:/libusbK/bin"
+-#endif
++/* WheelBridge: libusbK not embedded */
+ 
+ /* embed user defined driver files from the following location */
+ #ifndef USER_DIR
+@@ -56,8 +56,8 @@
+ /* 64 bit support */
+ #define OPT_M64
+ 
+-/* ARM64 support */
+-#define OPT_ARM
++/* ARM64 support (WheelBridge: disabled, x64 only) */
++// #define OPT_ARM
+ 
+ /* Debug message logging */
+ //#define ENABLE_DEBUG_LOGGING

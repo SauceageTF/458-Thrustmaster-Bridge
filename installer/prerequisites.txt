@@ -1,18 +1,15 @@
-Before using 458 Spider Bridge, two one-time steps are needed (this installer
-only sets up the app itself):
+This sets up everything 458 Spider Bridge needs. No Zadig or separate
+downloads.
 
-1. Install ViGEmBus (virtual controller driver):
-   https://github.com/nefarius/ViGEmBus/releases
+- ViGEmBus, the virtual controller driver, is installed automatically if
+  it isn't already. Windows asks for admin permission for this step.
 
-2. Rebind the wheel's USB driver to WinUSB using Zadig, so the app can talk to
-   it directly (Windows' own Xbox accessory driver claims the device but never
-   finishes initializing it):
-   https://zadig.akeo.ie/
-   - Plug in the wheel.
-   - Options -> List All Devices.
-   - Select the wheel (shows as "Xbox Gaming Device" the first time).
-   - Choose WinUSB as the target driver, click "Replace Driver".
-   - This only needs to be done once per USB port.
+- The first time you plug in the wheel, the app sets up its USB driver
+  (WinUSB, for this wheel only) and Windows asks for admin permission once
+  more. Windows remembers it after that, even on other USB ports.
+
+Uninstalling the app gives the wheel back its original Windows driver. It
+leaves ViGEmBus installed, since other apps may use it.
 
 Full details are in README.md alongside the installed application.
 

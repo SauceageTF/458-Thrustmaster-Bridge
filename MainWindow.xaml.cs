@@ -1,9 +1,11 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Border = System.Windows.Controls.Border;
@@ -22,14 +24,18 @@ namespace WheelBridge;
 
 public partial class MainWindow : Window
 {
-    private const double GaugeHalfWidth = 150;
-    private const double PedalBarHeight = 62;
+    /// <summary>Settings changes are saved this long after the last one, so dragging a slider writes the file once.</summary>
+    private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(600);
+    private readonly DispatcherTimer _saveTimer;
 
     private readonly WheelBridgeService _service;
     private readonly WheelSettings _settings;
     private readonly DispatcherTimer _timer;
     private bool _uiReady;
-    private string? _updateUrl;
+    private UpdateCheckResult? _update;
+
+    /// <summary>The update's installer is running; the app should exit so it can replace our files.</summary>
+    public event Action? UpdateInstallerStarted;
 
     /// <summary>Raised whenever the active profile changes or is renamed (the tray tooltip shows its name).</summary>
     public event Action? ProfileSwitched;
@@ -60,8 +66,15 @@ public partial class MainWindow : Window
         BuildButtonMapGrid();
         LoadSettingsIntoUi();
         UpdateStatusText.Text = $"You have {UpdateChecker.CurrentVersionText}.";
+        VersionText.Text = $"458 Spider Bridge {UpdateChecker.CurrentVersionText}";
+        DriverBannerDetail.Text = DriverSetupHint;
+        VigemBannerDetail.Text = VigemHint;
         ProfileHintText.Text = ProfileHint;
         _uiReady = true;
+
+        _saveTimer = new DispatcherTimer { Interval = SaveDelay };
+        _saveTimer.Tick += (_, _) => FlushPendingSave();
+        SourceInitialized += (_, _) => UseDarkTitleBar();
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         _timer.Tick += (_, _) => Render(_service.CurrentState);
@@ -105,6 +118,9 @@ public partial class MainWindow : Window
         BrakeCurveValueText.Text = CurveLabel(Tuning.BrakeCurve);
         HapticIntensityValueText.Text = $"{Tuning.HapticIntensity:P0}";
 
+        if (_uiReady)
+            ScheduleSave();
+
         // Every tuning change reshapes a curve; repaint so the graphs follow the slider.
         SteeringGraph.InvalidateVisual();
         ThrottleGraph.InvalidateVisual();
@@ -136,10 +152,14 @@ public partial class MainWindow : Window
         WheelDot.Fill = state.WheelConnected ? (Brush)FindResource("GoodBrush") : (Brush)FindResource("MutedTextBrush");
         VigemDot.Fill = state.VigemConnected ? (Brush)FindResource("GoodBrush") : (Brush)FindResource("MutedTextBrush");
         StatusMessageText.Text = state.StatusMessage ?? "";
+        RenderDriverBanner(state);
+        RenderVigemBanner(state);
 
         var haptics = _service.Haptics.CurrentState;
         HapticDot.Fill = haptics.Connected ? (Brush)FindResource("GoodBrush") : (Brush)FindResource("MutedTextBrush");
-        HapticBadgeText.Text = haptics.Connected ? $"RUMBLE → {haptics.TargetName}" : "RUMBLE";
+        HapticBadgeText.Text = haptics.Connected ? $"Rumble → {haptics.TargetName}" : "Rumble";
+        if (_service.Haptics.Muted)
+            HapticBadgeText.Text += " (off)";
         RenderRumbleBar(RumbleLargeFill, RumbleLargeText, "LARGE", haptics.LargeMotor);
         RenderRumbleBar(RumbleSmallFill, RumbleSmallText, "SMALL", haptics.SmallMotor);
 
@@ -150,20 +170,22 @@ public partial class MainWindow : Window
         BrakeGraph.LiveInput = live ? state.BrakeInput : null;
 
         SteerValueText.Text = state.Wheel.ToString("0.00");
+        var halfWidth = SteerGauge.ActualWidth / 2;
+        var barHeight = ThrottleBar.ActualHeight;
         if (state.Wheel < 0)
         {
-            SteerLeftFill.Width = Math.Min(GaugeHalfWidth, -state.Wheel * GaugeHalfWidth);
+            SteerLeftFill.Width = Math.Min(halfWidth, -state.Wheel * halfWidth);
             SteerRightFill.Width = 0;
         }
         else
         {
-            SteerRightFill.Width = Math.Min(GaugeHalfWidth, state.Wheel * GaugeHalfWidth);
+            SteerRightFill.Width = Math.Min(halfWidth, state.Wheel * halfWidth);
             SteerLeftFill.Width = 0;
         }
 
-        ThrottleFill.Height = state.Throttle * PedalBarHeight;
+        ThrottleFill.Height = state.Throttle * barHeight;
         ThrottleValueText.Text = state.Throttle.ToString("P0");
-        BrakeFill.Height = state.Brake * PedalBarHeight;
+        BrakeFill.Height = state.Brake * barHeight;
         BrakeValueText.Text = state.Brake.ToString("P0");
 
         SetChip(ChipA, state.A);
@@ -183,7 +205,7 @@ public partial class MainWindow : Window
     }
 
     private void SetChip(Border chip, bool active) =>
-        chip.Background = active ? (Brush)FindResource("AccentBrush") : (Brush)FindResource("SurfaceBrush");
+        chip.Background = active ? (Brush)FindResource("AccentBrush") : (Brush)FindResource("SurfaceAltBrush");
 
     private static void RenderRumbleBar(System.Windows.Shapes.Rectangle fill, System.Windows.Controls.TextBlock label, string name, byte value)
     {
@@ -199,12 +221,14 @@ public partial class MainWindow : Window
             HapticXboxRadio.IsChecked == true ? HapticTarget.XboxController :
             HapticPicoRadio.IsChecked == true ? HapticTarget.PicoSerial :
             HapticTarget.Off;
+        ScheduleSave();
     }
 
     private void HapticPortBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
         if (!_uiReady) return;
         _settings.HapticPort = HapticPortBox.Text.Trim();
+        ScheduleSave();
     }
 
     private void HapticIntensitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -218,7 +242,7 @@ public partial class MainWindow : Window
     {
         if (!_service.Haptics.CurrentState.Connected)
         {
-            Flash(TestHapticsFeedbackText, "No rumble output connected. Check the RUMBLE OUTPUT choice above.");
+            Flash(TestHapticsFeedbackText, "Nothing is connected to send rumble to. Check the choice above.");
             return;
         }
         _service.Haptics.Pulse(TimeSpan.FromSeconds(1));
@@ -302,9 +326,12 @@ public partial class MainWindow : Window
     /// <summary>Shows the "update available" banner on the STATUS tab.</summary>
     public void ShowUpdateAvailable(UpdateCheckResult result)
     {
-        _updateUrl = result.ReleaseUrl;
+        _update = result;
         UpdateBannerTitle.Text = $"Update available: v{result.LatestVersion?.ToString(3)}";
-        UpdateBannerDetail.Text = $"You have {UpdateChecker.CurrentVersionText}. Download the new installer from GitHub.";
+        UpdateBannerDetail.Text = result.InstallerUrl is not null
+            ? $"You have {UpdateChecker.CurrentVersionText}. Update now downloads and installs it, then restarts the app."
+            : $"You have {UpdateChecker.CurrentVersionText}. Download the new installer from GitHub.";
+        UpdateNowButton.Content = result.InstallerUrl is not null ? "Update now" : "Download";
         UpdateBanner.Visibility = Visibility.Visible;
     }
 
@@ -322,7 +349,7 @@ public partial class MainWindow : Window
         else if (result.UpdateAvailable)
         {
             ShowUpdateAvailable(result);
-            UpdateStatusText.Text = $"v{result.LatestVersion?.ToString(3)} is available (see the STATUS tab).";
+            UpdateStatusText.Text = $"v{result.LatestVersion?.ToString(3)} is available (see the banner at the top).";
         }
         else
         {
@@ -330,14 +357,108 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DownloadUpdateButton_Click(object sender, RoutedEventArgs e) => UpdateChecker.OpenInBrowser(_updateUrl);
+    /// <summary>One click: download, verify and run the new installer, then exit so it can replace this app. Falls back to the release page.</summary>
+    private async void UpdateNowButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_update?.InstallerUrl is null)
+        {
+            UpdateChecker.OpenInBrowser(_update?.ReleaseUrl);
+            return;
+        }
+
+        UpdateNowButton.IsEnabled = false;
+        var progress = new Progress<double>(f => UpdateBannerDetail.Text = $"Downloading... {f:P0}");
+        var error = await UpdateChecker.DownloadAndStartInstallerAsync(_update, progress);
+        if (error is null)
+        {
+            UpdateBannerDetail.Text = "Installing... the app will restart by itself.";
+            UpdateInstallerStarted?.Invoke();
+            return;
+        }
+
+        UpdateNowButton.IsEnabled = true;
+        UpdateNowButton.Content = "Try again";
+        UpdateBannerDetail.Text = $"{error}. Or get it from the release page on GitHub.";
+    }
 
     private void DismissUpdateButton_Click(object sender, RoutedEventArgs e) => UpdateBanner.Visibility = Visibility.Collapsed;
+
+    private const string DriverSetupHint =
+        "Swaps Windows' Xbox accessory driver for WinUSB on this wheel only, so the bridge can read it. Windows will ask for admin permission.";
+
+    /// <summary>
+    /// Keeps the driver banner in step with the bridge. The first time this run
+    /// finds the wheel on the wrong driver, it starts the setup itself (bringing
+    /// the window up first, so the admin prompt isn't a surprise); after that, or
+    /// if the prompt was declined, it waits for the button.
+    /// </summary>
+    private void RenderDriverBanner(WheelState state)
+    {
+        // The installer keeps running ~30 s after the wheel switches over (it waits out
+        // Windows' device-install housekeeping), so hide as soon as the wheel connects.
+        var showing = state.DriverNeedsSetup || (_driverSetupRunning && !state.WheelConnected);
+        DriverBanner.Visibility = showing ? Visibility.Visible : Visibility.Collapsed;
+        if (!state.DriverNeedsSetup || _driverSetupRunning || _autoDriverSetupTried)
+            return;
+
+        _autoDriverSetupTried = true;
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+        _ = RunDriverSetupAsync();
+    }
+
+    private bool _driverSetupRunning;
+    private bool _autoDriverSetupTried;
+
+    private async Task RunDriverSetupAsync()
+    {
+        _driverSetupRunning = true;
+        DriverSetupButton.IsEnabled = false;
+        DriverSetupButton.Content = "Setting up...";
+        DriverBannerDetail.Text = "Approve the Windows admin prompt to continue.";
+
+        var result = await WheelDriver.InstallAsync();
+
+        _driverSetupRunning = false;
+        DriverSetupButton.IsEnabled = true;
+        DriverSetupButton.Content = result.Success ? "Set up wheel" : "Try again";
+        DriverBannerDetail.Text = result.Success ? result.Message : $"{result.Message} {DriverSetupHint}";
+    }
+
+    private void DriverSetupButton_Click(object sender, RoutedEventArgs e) => _ = RunDriverSetupAsync();
+
+    private const string VigemHint =
+        "It's the driver that creates the virtual Xbox 360 controller games see. Windows will ask for admin permission.";
+
+    private bool _vigemInstallRunning;
+
+    private void RenderVigemBanner(WheelState state)
+    {
+        var showing = (state.VigemMissing && !state.VigemConnected) || _vigemInstallRunning;
+        VigemBanner.Visibility = showing ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void VigemInstallButton_Click(object sender, RoutedEventArgs e)
+    {
+        _vigemInstallRunning = true;
+        VigemInstallButton.IsEnabled = false;
+        VigemInstallButton.Content = "Installing...";
+        VigemBannerDetail.Text = "Approve the Windows admin prompt to continue.";
+
+        var result = await VigemBusInstaller.InstallAsync();
+
+        _vigemInstallRunning = false;
+        VigemInstallButton.IsEnabled = true;
+        VigemInstallButton.Content = result.Success ? "Install ViGEmBus" : "Try again";
+        VigemBannerDetail.Text = result.Success ? result.Message : $"{result.Message} {VigemHint}";
+    }
 
     private void InvertSteeringCheck_Changed(object sender, RoutedEventArgs e)
     {
         if (!_uiReady) return;
         Tuning.InvertSteering = InvertSteeringCheck.IsChecked == true;
+        ScheduleSave();
     }
 
     private void AppOptionCheck_Changed(object sender, RoutedEventArgs e)
@@ -348,13 +469,42 @@ public partial class MainWindow : Window
         _settings.CheckForUpdatesAtStartup = CheckUpdatesCheck.IsChecked == true;
         _settings.AutoSwitchProfiles = AutoSwitchCheck.IsChecked == true;
         WindowsStartup.SetEnabled(_settings.LaunchAtWindowsStartup);
+        ScheduleSave();
     }
 
-    private void SaveButton_Click(object sender, RoutedEventArgs e)
+    private void ScheduleSave()
     {
-        _settings.Save();
-        Flash(SaveFeedbackText, "✓ Saved");
+        _saveTimer.Stop();
+        _saveTimer.Start();
     }
+
+    /// <summary>Writes settings now if a change is waiting. The app calls this on exit too.</summary>
+    public void FlushPendingSave()
+    {
+        if (!_saveTimer.IsEnabled)
+            return;
+        _saveTimer.Stop();
+        _settings.Save();
+    }
+
+    private void NavList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (NavList.SelectedItem is not ListBoxItem { Tag: FrameworkElement page })
+            return;
+        foreach (var child in ((System.Windows.Controls.Panel)page.Parent).Children.OfType<FrameworkElement>())
+            child.Visibility = child == page ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Dark window title bar to match the app (Windows 10 20H1+ / 11; older versions just keep the light one).</summary>
+    private void UseDarkTitleBar()
+    {
+        const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        var on = 1;
+        DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref on, sizeof(int));
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
     /// <summary>
     /// Shows a short-lived message next to the button that caused it, then clears
@@ -399,6 +549,7 @@ public partial class MainWindow : Window
         WindowsStartup.SetEnabled(_settings.LaunchAtWindowsStartup);
         _settings.Save();
         _uiReady = true;
+        Flash(SaveFeedbackText, "✓ Restored defaults");
     }
 
     // --- Profiles -------------------------------------------------------------
@@ -436,6 +587,13 @@ public partial class MainWindow : Window
         // Say why the profile changed on its own; a manual switch clears the note.
         AutoSwitchText.Text = reason is null ? "" : $"Switched to \"{profile.Name}\" for {reason} at {DateTime.Now:t}.";
         AutoSwitchText.Visibility = reason is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>A one-line note on the STATUS tab, e.g. what a wheel shortcut just did. Shares the auto-switch note's line.</summary>
+    public void ShowNote(string text)
+    {
+        AutoSwitchText.Text = text;
+        AutoSwitchText.Visibility = Visibility.Visible;
     }
 
     private void ProfileCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
@@ -632,7 +790,7 @@ public partial class MainWindow : Window
             chip.Children.Add(remove);
             GamesPanel.Children.Add(new Border
             {
-                Background = (Brush)FindResource("SurfaceBrush"),
+                Background = (Brush)FindResource("SurfaceAltBrush"),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(10, 3, 3, 3),
                 Margin = new Thickness(0, 0, 6, 6),
@@ -817,6 +975,7 @@ public partial class MainWindow : Window
         if (!_uiReady || combo.SelectedItem is not Choice choice)
             return;
         Tuning.SetMapping(button, shiftLayer, (PadButton?)choice.Value);
+        ScheduleSave();
     }
 
     private void ShiftButtonCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -827,6 +986,7 @@ public partial class MainWindow : Window
         _uiReady = false;
         RenderButtonMap();
         _uiReady = true;
+        ScheduleSave();
     }
 
     private void ResetButtonsButton_Click(object sender, RoutedEventArgs e)
@@ -835,5 +995,6 @@ public partial class MainWindow : Window
         _uiReady = false;
         RenderButtonMap();
         _uiReady = true;
+        ScheduleSave();
     }
 }
